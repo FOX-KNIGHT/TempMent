@@ -1,7 +1,7 @@
 'use client';
 
-import { Activity, Wifi, Power, AlertCircle, Zap } from 'lucide-react';
-import React, { useState, useEffect, useMemo } from 'react';
+import { Activity, Wifi, Power, AlertCircle, Zap, Loader2 } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 
 interface DataPoint {
@@ -23,51 +23,65 @@ export default function Dashboard() {
   const [isConnecting, setIsConnecting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
+  const fetchData = useCallback(async (isInitial = false) => {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 1500);
+      
+      const response = await fetch(`http://${ipAddress}/api/data`, {
+        signal: controller.signal,
+        cache: 'no-store'
+      });
+      clearTimeout(timeoutId);
+
+      if (!response.ok) throw new Error('Device response error');
+      const json: ESPData = await response.json();
+
+      setIsConnected(true);
+      setError(null);
+      setCurrentStatus(json);
+
+      setData(currentData => {
+        const newData = [...currentData.slice(1), {
+          time: new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          score: json.score
+        }];
+        return newData;
+      });
+      return true;
+    } catch (err) {
+      if (isInitial) {
+        setError('Failed to connect to ESP32. Verify IP address and network availability.');
+      } else if (isConnected) {
+        setError('Connection lost.');
+      }
+      setIsConnected(false);
+      return false;
+    }
+  }, [ipAddress, isConnected]);
+
   useEffect(() => {
     let interval: NodeJS.Timeout;
 
-    const fetchData = async () => {
-      try {
-        const response = await fetch(`http://${ipAddress}/api/data`);
-        if (!response.ok) throw new Error('Network response was not ok');
-        const json: ESPData = await response.json();
-
-        setIsConnected(true);
-        setError(null);
-        setCurrentStatus(json);
-
-        setData(currentData => {
-          const newData = [...currentData.slice(1), {
-            time: new Date().toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
-            score: json.score
-          }];
-          return newData;
-        });
-      } catch (err) {
-        setIsConnected(false);
-        // Don't show error if we are actively trying to connect, only if we fail during polling
-        if (!isConnecting) {
-          console.error("Failed to fetch data:", err);
-        }
-      }
-    };
-
-    if (isConnected || isConnecting) {
-      fetchData(); // Fetch immediately
-      interval = setInterval(fetchData, 200); // And then every 200ms
+    if (isConnected) {
+      interval = setInterval(() => {
+        fetchData();
+      }, 200);
     }
 
-    return () => clearInterval(interval);
-  }, [ipAddress, isConnected, isConnecting]);
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [isConnected, fetchData]);
 
-  const handleConnect = (e: React.FormEvent) => {
+  const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isConnecting) return;
+    
     setIsConnecting(true);
-    // The useEffect will pick up the isConnecting state and try to fetch.
-    // If it succeeds, isConnected becomes true.
-    setTimeout(() => {
-      setIsConnecting(false); // Reset connecting state after a timeout
-    }, 2000);
+    setError(null);
+    await fetchData(true);
+    setIsConnecting(false);
   };
 
   const statusColors = {
@@ -82,8 +96,6 @@ export default function Dashboard() {
     'ON': 'text-yellow-400 drop-shadow-[0_0_15px_rgba(250,204,21,0.8)]'
   };
 
-
-  // Derive themes based on status
   const theme = useMemo(() => {
     switch (currentStatus?.status) {
       case 'NEAR': return { border: 'border-red-500/50', glow: 'shadow-[0_0_40px_rgba(248,113,113,0.3)]', chart: '#f87171' };
@@ -94,12 +106,9 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-[#0d1117] text-gray-100 font-sans relative overflow-hidden flex flex-col items-center">
-      {/* Animated Background */}
       <div className="fixed inset-0 z-0 bg-[radial-gradient(circle_at_50%_50%,rgba(56,189,248,0.05)_0%,rgba(13,17,23,1)_70%)] animate-[pulseBg_10s_ease-in-out_infinite_alternate]" />
 
       <div className="z-10 w-full max-w-6xl p-6 flex flex-col gap-8">
-
-        {/* Header */}
         <header className="w-full text-center py-8 bg-white/5 backdrop-blur-xl rounded-3xl border border-white/10 shadow-2xl relative overflow-hidden">
           <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-transparent via-sky-500 to-transparent opacity-50"></div>
           <h1 className="text-4xl md:text-5xl font-extrabold bg-gradient-to-r from-sky-400 via-indigo-400 to-purple-400 bg-clip-text text-transparent mb-2">
@@ -110,7 +119,6 @@ export default function Dashboard() {
             Real-time Wi-Fi Sensing & Automation
           </p>
 
-          {/* Connection Bar */}
           <form onSubmit={handleConnect} className="mt-6 flex flex-col md:flex-row justify-center items-center gap-4 max-w-md mx-auto">
             <div className="relative w-full">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -126,18 +134,17 @@ export default function Dashboard() {
             </div>
             <button
               type="submit"
-              className="w-full md:w-auto px-6 py-2 border border-transparent text-sm font-medium rounded-xl text-white bg-sky-600 hover:bg-sky-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-sky-500 focus:ring-offset-[#0d1117] transition-colors shadow-lg shadow-sky-500/20"
+              disabled={isConnecting}
+              className="w-full md:w-auto px-6 py-2 border border-transparent text-sm font-medium rounded-xl text-white bg-sky-600 hover:bg-sky-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-sky-500 focus:ring-offset-[#0d1117] transition-colors shadow-lg shadow-sky-500/20 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 min-w-[130px]"
             >
-              Connect
+              {isConnecting ? <Loader2 size={16} className="animate-spin" /> : null}
+              {isConnecting ? 'Connecting' : isConnected ? 'Connected' : 'Connect'}
             </button>
           </form>
-          {error && <p className="text-red-400 mt-2 text-sm flex items-center justify-center gap-1"><AlertCircle size={14} /> {error}</p>}
+          {error && <p className="text-red-400 mt-4 text-sm flex items-center justify-center gap-1"><AlertCircle size={14} /> {error}</p>}
         </header>
 
-        {/* Dashboard Grid */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-
-          {/* Motion Energy Card */}
           <div className={`bg-white/5 ${theme.border} rounded-3xl p-6 backdrop-blur-xl ${theme.glow} hover:-translate-y-1 transition-all duration-500 col-span-1 md:col-span-1 flex flex-col justify-between`}>
             <div>
               <div className="flex items-center gap-2 mb-4">
@@ -145,18 +152,16 @@ export default function Dashboard() {
                 <h3 className="text-lg font-semibold text-gray-300 uppercase tracking-wider">Motion Energy</h3>
               </div>
               <div className="text-6xl font-black text-white drop-shadow-[0_0_20px_rgba(255,255,255,0.2)] my-4">
-                {currentStatus?.score.toFixed(1) || '0.0'}
+                {currentStatus ? currentStatus.score.toFixed(1) : '0.0'}
               </div>
               <p className="text-gray-400 text-sm">Relative Perturbation Score</p>
             </div>
-            {/* Contextual stat */}
             <div className="mt-4 pt-4 border-t border-white/10 text-xs text-gray-500 flex justify-between">
               <span>CSI Firmware</span>
               <span>Smooth + Baseline</span>
             </div>
           </div>
 
-          {/* Proximity Zone Card */}
           <div className={`bg-white/5 ${theme.border} rounded-3xl p-6 backdrop-blur-xl ${theme.glow} hover:-translate-y-1 transition-all duration-500 flex flex-col justify-between`}>
             <div>
               <div className="flex items-center gap-2 mb-4">
@@ -174,7 +179,6 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* Relay Status Card */}
           <div className={`bg-white/5 ${theme.border} rounded-3xl p-6 backdrop-blur-xl ${theme.glow} hover:-translate-y-1 transition-all duration-500 flex flex-col justify-between`}>
             <div>
               <div className="flex items-center gap-2 mb-4">
@@ -192,7 +196,6 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* Chart Card */}
           <div className={`bg-white/5 border border-white/10 rounded-3xl p-6 backdrop-blur-xl shadow-2xl col-span-1 md:col-span-3 hover:-translate-y-1 transition-transform duration-300`}>
             <div className="flex items-center justify-between mb-6">
               <div className="flex items-center gap-2">
@@ -226,11 +229,8 @@ export default function Dashboard() {
                     domain={[0, Math.max(25, ...data.map(d => d.score))]}
                     yAxisId="left"
                   />
-
-                  {/* Threshold Lines Matching IOT.ino */}
                   <ReferenceLine y={8} yAxisId="left" stroke="#facc15" strokeDasharray="3 3" opacity={0.5} label={{ position: 'insideTopLeft', value: 'MEDIUM TRG', fill: '#facc15', fontSize: 10 }} />
                   <ReferenceLine y={20} yAxisId="left" stroke="#f87171" strokeDasharray="3 3" opacity={0.5} label={{ position: 'insideTopLeft', value: 'NEAR TRG', fill: '#f87171', fontSize: 10 }} />
-
                   <Tooltip
                     contentStyle={{ backgroundColor: 'rgba(13, 17, 23, 0.9)', borderColor: 'rgba(255,255,255,0.1)', borderRadius: '12px', boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.5)' }}
                     itemStyle={{ color: '#c9d1d9' }}
@@ -250,7 +250,6 @@ export default function Dashboard() {
               </ResponsiveContainer>
             </div>
           </div>
-
         </div>
       </div>
     </div>
